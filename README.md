@@ -4,7 +4,7 @@ Driver for 400 x 300 e-paper panels with the SSD1683 controller, with support fo
 
 Tested with the WeAct Studio 4.2" black/white/red module on an ESP32-C3, with ESP-IDF v6.0.2.
 
-All the modification made to the original library are LLM-generated.
+All the modifications made to the original library (see [Credits](#credits) are LLM-generated.
 
 ## Refresh modes
 
