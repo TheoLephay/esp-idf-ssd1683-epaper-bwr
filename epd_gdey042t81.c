@@ -27,6 +27,7 @@ static const char *TAG = "EPD";
 
 /* ── Private state ──────────────────────────────────────────────────── */
 static spi_device_handle_t s_spi = NULL;
+static epd_config_t s_cfg;           /* set by epd_spi_init() */
 static bool s_power_is_on  = false;
 static bool s_use_fast     = true;   /* useFastFullUpdate – matches GxEPD2 default */
 static bool s_color_mode   = false;  /* true when operating in BWR tri-color mode */
@@ -79,12 +80,12 @@ static void spi_write_buf(const uint8_t *buf, size_t len)
  */
 static void epd_write_cmd(uint8_t cmd)
 {
-    gpio_set_level(EPD_PIN_DC, 0);   /* D/C = 0: command */
-    gpio_set_level(EPD_PIN_CS, 0);
+    gpio_set_level(s_cfg.dc, 0);   /* D/C = 0: command */
+    gpio_set_level(s_cfg.cs, 0);
     esp_rom_delay_us(1);             /* Hold time before SPI */
     spi_write_byte(cmd);
     esp_rom_delay_us(1);             /* Hold time after SPI */
-    gpio_set_level(EPD_PIN_CS, 1);
+    gpio_set_level(s_cfg.cs, 1);
 }
 
 /**
@@ -93,12 +94,12 @@ static void epd_write_cmd(uint8_t cmd)
  */
 static void epd_write_data(uint8_t data)
 {
-    gpio_set_level(EPD_PIN_DC, 1);   /* D/C = 1: data */
-    gpio_set_level(EPD_PIN_CS, 0);
+    gpio_set_level(s_cfg.dc, 1);   /* D/C = 1: data */
+    gpio_set_level(s_cfg.cs, 0);
     esp_rom_delay_us(1);
     spi_write_byte(data);
     esp_rom_delay_us(1);
-    gpio_set_level(EPD_PIN_CS, 1);
+    gpio_set_level(s_cfg.cs, 1);
 }
 
 /**
@@ -107,12 +108,12 @@ static void epd_write_data(uint8_t data)
  */
 static void epd_write_data_buf(const uint8_t *buf, size_t len)
 {
-    gpio_set_level(EPD_PIN_DC, 1);
-    gpio_set_level(EPD_PIN_CS, 0);
+    gpio_set_level(s_cfg.dc, 1);
+    gpio_set_level(s_cfg.cs, 0);
     esp_rom_delay_us(1);
     spi_write_buf(buf, len);
     esp_rom_delay_us(1);
-    gpio_set_level(EPD_PIN_CS, 1);
+    gpio_set_level(s_cfg.cs, 1);
 }
 
 /* ── Busy wait – matches Epaper_READBUSY() ──────────────────────────── */
@@ -120,7 +121,7 @@ static esp_err_t epd_wait_busy(uint32_t timeout_ms)
 {
     uint32_t elapsed = 0;
     const uint32_t step = 10;
-    while (gpio_get_level(EPD_PIN_BUSY) != 0) {
+    while (gpio_get_level(s_cfg.busy) != 0) {
         if (elapsed >= timeout_ms) {
             ESP_LOGE(TAG, "Still busy after %lu ms", (unsigned long)timeout_ms);
             return ESP_ERR_TIMEOUT;
@@ -144,9 +145,9 @@ static esp_err_t epd_activate(uint8_t sequence, uint32_t timeout_ms)
 /* ── Hardware reset ─────────────────────────────────────────────────── */
 static void epd_hw_reset(void)
 {
-    gpio_set_level(EPD_PIN_RST, 0);
+    gpio_set_level(s_cfg.rst, 0);
     vTaskDelay(pdMS_TO_TICKS(10));
-    gpio_set_level(EPD_PIN_RST, 1);
+    gpio_set_level(s_cfg.rst, 1);
     vTaskDelay(pdMS_TO_TICKS(10));
     s_power_is_on = false;
 }
@@ -155,42 +156,87 @@ static void epd_hw_reset(void)
  *  SPI BUS + GPIO INIT
  * ══════════════════════════════════════════════════════════════════════ */
 
-esp_err_t epd_spi_init(void)
+/** Check that every pin exists, can be used in its direction and is used once. */
+static esp_err_t epd_check_pins(const epd_config_t *config)
 {
+    const struct {
+        const char *name;
+        int num;
+        bool output;
+    } pins[] = {
+        { "MOSI", config->mosi, true  },
+        { "SCLK", config->sclk, true  },
+        { "CS",   config->cs,   true  },
+        { "DC",   config->dc,   true  },
+        { "RST",  config->rst,  true  },
+        { "BUSY", config->busy, false },
+    };
+    uint64_t used = 0;
+
+    for (size_t i = 0; i < sizeof(pins) / sizeof(pins[0]); i++) {
+        int num = pins[i].num;
+        bool valid = pins[i].output ? GPIO_IS_VALID_OUTPUT_GPIO(num) : GPIO_IS_VALID_GPIO(num);
+        if (!valid) {
+            ESP_LOGE(TAG, "%s: GPIO%d is not usable", pins[i].name, num);
+            return ESP_ERR_INVALID_ARG;
+        }
+        if (used & (1ULL << num)) {
+            ESP_LOGE(TAG, "%s: GPIO%d is already used by another signal", pins[i].name, num);
+            return ESP_ERR_INVALID_ARG;
+        }
+        used |= 1ULL << num;
+    }
+    return ESP_OK;
+}
+
+esp_err_t epd_spi_init(const epd_config_t *config)
+{
+    if (config == NULL) return ESP_ERR_INVALID_ARG;
+    if (s_spi != NULL) {
+        ESP_LOGE(TAG, "epd_spi_init() was already called");
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    esp_err_t ret = epd_check_pins(config);
+    if (ret != ESP_OK) return ret;
+    s_cfg = *config;
+
     /* GPIO: DC, RST, CS as output; BUSY as input */
     gpio_config_t out_cfg = {
-        .pin_bit_mask = (1ULL << EPD_PIN_DC) |
-                        (1ULL << EPD_PIN_RST) |
-                        (1ULL << EPD_PIN_CS),
+        .pin_bit_mask = (1ULL << s_cfg.dc) |
+                        (1ULL << s_cfg.rst) |
+                        (1ULL << s_cfg.cs),
         .mode         = GPIO_MODE_OUTPUT,
         .pull_up_en   = GPIO_PULLUP_DISABLE,
         .pull_down_en = GPIO_PULLDOWN_DISABLE,
         .intr_type    = GPIO_INTR_DISABLE,
     };
-    gpio_config(&out_cfg);
-    gpio_set_level(EPD_PIN_CS, 1);   /* CS idle HIGH */
-    gpio_set_level(EPD_PIN_RST, 1);
+    ret = gpio_config(&out_cfg);
+    if (ret != ESP_OK) return ret;
+    gpio_set_level(s_cfg.cs, 1);   /* CS idle HIGH */
+    gpio_set_level(s_cfg.rst, 1);
 
     gpio_config_t in_cfg = {
-        .pin_bit_mask = (1ULL << EPD_PIN_BUSY),
+        .pin_bit_mask = (1ULL << s_cfg.busy),
         .mode         = GPIO_MODE_INPUT,
         .pull_up_en   = GPIO_PULLUP_DISABLE,
         .pull_down_en = GPIO_PULLDOWN_DISABLE,
         .intr_type    = GPIO_INTR_DISABLE,
     };
-    gpio_config(&in_cfg);
+    ret = gpio_config(&in_cfg);
+    if (ret != ESP_OK) return ret;
 
     /* SPI bus – CS managed by GPIO (not SPI peripheral) */
     const spi_bus_config_t bus_cfg = {
-        .mosi_io_num     = EPD_PIN_MOSI,
+        .mosi_io_num     = s_cfg.mosi,
         .miso_io_num     = -1,
-        .sclk_io_num     = EPD_PIN_SCLK,
+        .sclk_io_num     = s_cfg.sclk,
         .quadwp_io_num   = -1,
         .quadhd_io_num   = -1,
         .max_transfer_sz = 4096,
     };
 
-    esp_err_t ret = spi_bus_initialize(SPI2_HOST, &bus_cfg, SPI_DMA_CH_AUTO);
+    ret = spi_bus_initialize(s_cfg.host, &bus_cfg, SPI_DMA_CH_AUTO);
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "SPI bus init failed: %s", esp_err_to_name(ret));
         return ret;
@@ -205,11 +251,20 @@ esp_err_t epd_spi_init(void)
         .flags          = 0,             /* No special flags needed */
     };
 
-    ret = spi_bus_add_device(SPI2_HOST, &dev_cfg, &s_spi);
+    ret = spi_bus_add_device(s_cfg.host, &dev_cfg, &s_spi);
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "SPI add device failed: %s", esp_err_to_name(ret));
     }
     return ret;
+}
+
+static bool epd_spi_is_ready(void)
+{
+    if (s_spi == NULL) {
+        ESP_LOGE(TAG, "Call epd_spi_init() first");
+        return false;
+    }
+    return true;
 }
 
 /* ══════════════════════════════════════════════════════════════════════
@@ -325,10 +380,7 @@ esp_err_t epd_init(void)
 {
     ESP_LOGI(TAG, "Init: full refresh mode (400x300) [GxEPD2]");
 
-    if (s_spi == NULL) {
-        esp_err_t ret = epd_spi_init();
-        if (ret != ESP_OK) return ret;
-    }
+    if (!epd_spi_is_ready()) return ESP_ERR_INVALID_STATE;
 
     epd_hw_reset();
     epd_init_display(false);
@@ -342,10 +394,7 @@ esp_err_t epd_init_180(void)
 {
     ESP_LOGI(TAG, "Init: 180° mode [GxEPD2]");
 
-    if (s_spi == NULL) {
-        esp_err_t ret = epd_spi_init();
-        if (ret != ESP_OK) return ret;
-    }
+    if (!epd_spi_is_ready()) return ESP_ERR_INVALID_STATE;
 
     epd_hw_reset();
     vTaskDelay(pdMS_TO_TICKS(10));
@@ -395,10 +444,7 @@ esp_err_t epd_init_fast(void)
 {
     ESP_LOGI(TAG, "Init: fast refresh mode [GxEPD2]");
 
-    if (s_spi == NULL) {
-        esp_err_t ret = epd_spi_init();
-        if (ret != ESP_OK) return ret;
-    }
+    if (!epd_spi_is_ready()) return ESP_ERR_INVALID_STATE;
 
     epd_hw_reset();
     epd_init_display(false);
@@ -426,10 +472,7 @@ static esp_err_t epd_init_color_mode(bool fast)
 {
     ESP_LOGI(TAG, "Init: %s color mode (BWR) [GxEPD2]", fast ? "fast" : "normal");
 
-    if (s_spi == NULL) {
-        esp_err_t ret = epd_spi_init();
-        if (ret != ESP_OK) return ret;
-    }
+    if (!epd_spi_is_ready()) return ESP_ERR_INVALID_STATE;
 
     epd_hw_reset();
     epd_init_display(true);
@@ -463,10 +506,7 @@ esp_err_t epd_init_partial(void)
 {
     ESP_LOGI(TAG, "Init: partial refresh mode (BWR)");
 
-    if (s_spi == NULL) {
-        esp_err_t ret = epd_spi_init();
-        if (ret != ESP_OK) return ret;
-    }
+    if (!epd_spi_is_ready()) return ESP_ERR_INVALID_STATE;
 
     /* BorderWaveform for partial: 0x80 = LUT1 (for partial refresh border) */
     epd_write_cmd(0x3C);

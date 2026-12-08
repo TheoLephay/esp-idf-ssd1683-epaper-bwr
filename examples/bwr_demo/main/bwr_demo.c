@@ -13,8 +13,8 @@
  * once the example is finished. There is no need to clear the panel before a
  * new image: every refresh redraws all the pixels.
  *
- * Tested with the WeAct Studio 4.2" BWR module on an ESP32-C3. The wiring is
- * defined by the EPD_PIN_xxx macros in epd_gdey042t81.h.
+ * Tested with the WeAct Studio 4.2" BWR module on an ESP32-C3. Change
+ * EPD_CONFIG below to match your wiring.
  */
 
 #include <stdbool.h>
@@ -29,6 +29,18 @@
 #include "epd_gdey042t81.h"
 
 static const char *TAG = "epd_example";
+
+/* Wiring. On the ESP32-C3, GPIO9 is a boot strapping pin (low at reset = download
+ * mode) and GPIO20/21 are the default UART0 console pins. */
+static const epd_config_t EPD_CONFIG = {
+    .host = SPI2_HOST,
+    .mosi = GPIO_NUM_7,
+    .sclk = GPIO_NUM_6,
+    .cs   = GPIO_NUM_10,
+    .dc   = GPIO_NUM_20,
+    .rst  = GPIO_NUM_21,
+    .busy = GPIO_NUM_9,
+};
 
 /* How long each screen stays before the next one */
 #define SCREEN_PAUSE_MS  5000
@@ -325,7 +337,7 @@ static void draw_dashboard_screen(const room_data_t *data)
 
 static esp_err_t run_example(void)
 {
-    ESP_RETURN_ON_ERROR(epd_spi_init(), TAG, "SPI init failed");
+    ESP_RETURN_ON_ERROR(epd_spi_init(&EPD_CONFIG), TAG, "SPI init failed");
 
     ESP_LOGI(TAG, "Screen 1/3: black and white, fast refresh (~10 s)");
     draw_bw_screen();

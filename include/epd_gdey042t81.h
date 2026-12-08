@@ -11,6 +11,8 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include "driver/gpio.h"
+#include "driver/spi_master.h"
 #include "esp_err.h"
 
 #ifdef __cplusplus
@@ -22,13 +24,17 @@ extern "C" {
 #define EPD_HEIGHT      300
 #define EPD_ARRAY       (EPD_WIDTH * EPD_HEIGHT / 8)  /* 15 000 bytes */
 
-/* ── GPIO mapping  (ESP32-S3 SPI2 IO_MUX + GPIO matrix) ────────────── */
-#define EPD_PIN_MOSI    7    /* SPI2 MOSI  (IO_MUX) */
-#define EPD_PIN_SCLK    6    /* SPI2 SCLK  (IO_MUX) */
-#define EPD_PIN_CS      10   /* SPI2 CS0   (IO_MUX) */
-#define EPD_PIN_DC      20   /* Data / Command       */
-#define EPD_PIN_RST     21   /* Hardware reset        */
-#define EPD_PIN_BUSY    9    /* Busy flag (input)     */
+/* ── Wiring ─────────────────────────────────────────────────────────────
+ * All fields are required. */
+typedef struct {
+    spi_host_device_t host;   /* SPI peripheral, e.g. SPI2_HOST */
+    gpio_num_t mosi;          /* SDA on the panel               */
+    gpio_num_t sclk;          /* SCL on the panel               */
+    gpio_num_t cs;            /* Chip select                    */
+    gpio_num_t dc;            /* Data / command                 */
+    gpio_num_t rst;           /* Hardware reset                 */
+    gpio_num_t busy;          /* Busy flag (input)              */
+} epd_config_t;
 
 /* ── SPI parameters ─────────────────────────────────────────────────── */
 #define EPD_SPI_SPEED_HZ    (4 * 1000 * 1000)   /* 4 MHz (more stable for e-paper) */
@@ -41,8 +47,11 @@ extern "C" {
 /* All refresh functions return ESP_ERR_TIMEOUT if the panel stays busy too
  * long. Call one of the init functions (hardware reset) to recover. */
 
-/* ── SPI bus init (call once) ───────────────────────────────────────── */
-esp_err_t epd_spi_init(void);
+/* ── SPI bus and GPIO init ────────────────────────────────────────────
+ * Call once, before any other function that talks to the panel. The config is
+ * copied. Returns ESP_ERR_INVALID_ARG if a pin is not usable or used twice.
+ * The init functions below return ESP_ERR_INVALID_STATE if this was not done. */
+esp_err_t epd_spi_init(const epd_config_t *config);
 
 /* ── Full screen refresh ────────────────────────────────────────────── */
 esp_err_t epd_init(void);                              /* EPD_HW_Init()            */

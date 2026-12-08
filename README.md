@@ -20,16 +20,16 @@ Partial refresh (`epd_display_part()`, `epd_display_part_all()`) comes from the 
 
 ## Wiring
 
-Default pins, to change in [`include/epd_gdey042t81.h`](include/epd_gdey042t81.h):
+The pins are chosen by your application, in the `epd_config_t` given to `epd_spi_init()`. The example uses these on an ESP32-C3:
 
-| Panel | Pin |
-|---|---|
-| SDA (MOSI) | GPIO7 |
-| SCL (SCLK) | GPIO6 |
-| CS | GPIO10 |
-| D/C | GPIO20 |
-| RES (RST) | GPIO21 |
-| BUSY | GPIO9 |
+| Panel | `epd_config_t` field | Pin in the example |
+|---|---|---|
+| SDA (MOSI) | `mosi` | GPIO7 |
+| SCL (SCLK) | `sclk` | GPIO6 |
+| CS | `cs` | GPIO10 |
+| D/C | `dc` | GPIO20 |
+| RES (RST) | `rst` | GPIO21 |
+| BUSY | `busy` | GPIO9 |
 
 
 ## Usage
@@ -50,9 +50,20 @@ void app_main(void)
     epd_draw_string(bw, "HELLO", 10, 10, 4, true);
     epd_draw_string_red(red, "WORLD", 10, 60, 4, true);
 
-    epd_init_color();             // also sets up SPI and wakes the panel
-    epd_display_color(bw, red);   // returns when the refresh is finished
-    epd_sleep();                  // the image stays on screen
+    const epd_config_t config = {
+        .host = SPI2_HOST,
+        .mosi = GPIO_NUM_7,
+        .sclk = GPIO_NUM_6,
+        .cs   = GPIO_NUM_10,
+        .dc   = GPIO_NUM_20,
+        .rst  = GPIO_NUM_21,
+        .busy = GPIO_NUM_9,
+    };
+    ESP_ERROR_CHECK(epd_spi_init(&config));   // once, at startup
+
+    ESP_ERROR_CHECK(epd_init_color());        // wakes the panel
+    epd_display_color(bw, red);               // returns when the refresh is finished
+    epd_sleep();                              // the image stays on screen
 }
 ```
 
